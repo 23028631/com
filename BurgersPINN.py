@@ -159,19 +159,19 @@ class BurgersPINN:
         sampler = qmc.LatinHypercube(d=2, seed=42)
         lhs_samples = sampler.random(n=config.n_colloc)
         
-        x_colloc = config.a + lhs_samples[:, 0] * (config.b - config.a)
-        t_colloc = config.t_min + lhs_samples[:, 1] * (config.T - config.t_min)
+        x_colloc = (config.a + lhs_samples[:, 0] * (config.b - config.a)).astype(np.float32)
+        t_colloc = (config.t_min + lhs_samples[:, 1] * (config.T - config.t_min)).astype(np.float32)
         
         # Initial condition points: u(x, 0) = sin(x)
-        x_ic = np.linspace(config.a, config.b, config.n_ic)
-        t_ic = np.zeros(config.n_ic)
-        u_ic = np.sin(x_ic)
+        x_ic = np.linspace(config.a, config.b, config.n_ic).astype(np.float32)
+        t_ic = np.zeros(config.n_ic, dtype=np.float32)
+        u_ic = np.sin(x_ic).astype(np.float32)
         
         # Boundary condition points: u(-pi, t) = u(pi, t) = 0
-        t_bc = np.linspace(config.t_min, config.T, config.n_bc)
-        x_bc_left = np.full(config.n_bc, config.a)
-        x_bc_right = np.full(config.n_bc, config.b)
-        u_bc = np.zeros(config.n_bc)
+        t_bc = np.linspace(config.t_min, config.T, config.n_bc).astype(np.float32)
+        x_bc_left = np.full(config.n_bc, config.a, dtype=np.float32)
+        x_bc_right = np.full(config.n_bc, config.b, dtype=np.float32)
+        u_bc = np.zeros(config.n_bc, dtype=np.float32)
         
         print(f"  ✓ Collocation points (PDE):      {config.n_colloc}")
         print(f"  ✓ Initial condition points:      {config.n_ic}")
@@ -186,6 +186,10 @@ class BurgersPINN:
     
     def _normalize_input(self, x, t):
         """Normalize spatial and temporal coordinates"""
+        # Ensure float32 precision
+        x = tf.cast(x, tf.float32)
+        t = tf.cast(t, tf.float32)
+        
         # Fit normalizers on domain bounds
         x_norm = (x - self.config.x_min) / (self.config.x_max - self.config.x_min) * 2 - 1
         t_norm = (t - self.config.t_min) / (self.config.t_max - self.config.t_min) * 2 - 1
@@ -201,8 +205,9 @@ class BurgersPINN:
     
     def _compute_residuals(self, x, t):
         """Compute PDE residual using automatic differentiation"""
-        x = tf.Variable(x, dtype=tf.float32)
-        t = tf.Variable(t, dtype=tf.float32)
+        # Convert to float32 and create variables
+        x = tf.Variable(tf.cast(x, tf.float32), dtype=tf.float32)
+        t = tf.Variable(tf.cast(t, tf.float32), dtype=tf.float32)
         
         with tf.GradientTape(persistent=True) as tape:
             # Forward pass
@@ -215,11 +220,14 @@ class BurgersPINN:
             # Second derivative
             u_xx = tape.gradient(u_x, x)
         
-        # Source term
-        g = self._source_term(x.numpy(), t.numpy())
+        # Source term (convert to float32)
+        x_np = x.numpy().astype(np.float32)
+        t_np = t.numpy().astype(np.float32)
+        g = self._source_term(x_np, t_np).astype(np.float32)
+        g = tf.cast(g, tf.float32)
         
         # Residual: u_t + u*u_x - nu*u_xx - g
-        residual = u_t + u * u_x - self.config.nu * u_xx - tf.constant(g, dtype=tf.float32)
+        residual = u_t + u * u_x - self.config.nu * u_xx - g
         
         return residual
     
@@ -232,6 +240,10 @@ class BurgersPINN:
     @tf.function
     def _loss_ic(self, x_ic, t_ic, u_ic):
         """Initial condition loss"""
+        x_ic = tf.cast(x_ic, tf.float32)
+        t_ic = tf.cast(t_ic, tf.float32)
+        u_ic = tf.cast(u_ic, tf.float32)
+        
         x_norm, t_norm = self._normalize_input(x_ic, t_ic)
         u_pred = self.model(tf.stack([x_norm, t_norm], axis=1))
         return tf.reduce_mean(tf.square(u_pred - u_ic))
@@ -239,6 +251,9 @@ class BurgersPINN:
     @tf.function
     def _loss_bc(self, x_bc, t_bc):
         """Boundary condition loss (homogeneous Dirichlet)"""
+        x_bc = tf.cast(x_bc, tf.float32)
+        t_bc = tf.cast(t_bc, tf.float32)
+        
         x_norm, t_norm = self._normalize_input(x_bc, t_bc)
         u_pred = self.model(tf.stack([x_norm, t_norm], axis=1))
         return tf.reduce_mean(tf.square(u_pred))
@@ -301,18 +316,20 @@ class BurgersPINN:
     
     def predict(self, x, t):
         """Predict solution at given points"""
+        x = tf.cast(x, tf.float32)
+        t = tf.cast(t, tf.float32)
         x_norm, t_norm = self._normalize_input(x, t)
         u_pred = self.model(tf.stack([x_norm, t_norm], axis=1))
         return u_pred.numpy().flatten()
     
     def evaluate_on_grid(self, n_test=100):
         """Evaluate solution on a test grid"""
-        x_test = np.linspace(self.config.a, self.config.b, n_test)
-        t_test = np.linspace(self.config.t_min, self.config.T, n_test)
+        x_test = np.linspace(self.config.a, self.config.b, n_test).astype(np.float32)
+        t_test = np.linspace(self.config.t_min, self.config.T, n_test).astype(np.float32)
         
         X, T = np.meshgrid(x_test, t_test)
-        x_flat = X.flatten()
-        t_flat = T.flatten()
+        x_flat = X.flatten().astype(np.float32)
+        t_flat = T.flatten().astype(np.float32)
         
         # Predictions
         u_pred = self.predict(x_flat, t_flat)
@@ -425,7 +442,7 @@ class BurgersPINN:
     
     def plot_temporal_evolution(self):
         """Plot solution evolution at different times"""
-        x_test = np.linspace(self.config.a, self.config.b, 200)
+        x_test = np.linspace(self.config.a, self.config.b, 200).astype(np.float32)
         
         fig, axes = plt.subplots(1, 2, figsize=(14, 5))
         
@@ -435,7 +452,7 @@ class BurgersPINN:
         # Predicted solution
         ax = axes[0]
         for t_val in time_points:
-            t_array = np.full_like(x_test, t_val)
+            t_array = np.full_like(x_test, t_val, dtype=np.float32)
             u_pred = self.predict(x_test, t_array)
             ax.plot(x_test, u_pred, linewidth=2, label=f't = {t_val:.3f}')
         
@@ -448,7 +465,7 @@ class BurgersPINN:
         # Error evolution
         ax = axes[1]
         for t_val in time_points:
-            t_array = np.full_like(x_test, t_val)
+            t_array = np.full_like(x_test, t_val, dtype=np.float32)
             u_pred = self.predict(x_test, t_array)
             u_exact = self._exact_solution(x_test, t_array)
             error = np.abs(u_pred - u_exact)
