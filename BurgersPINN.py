@@ -30,6 +30,9 @@ from scipy.stats import qmc
 np.random.seed(42)
 tf.random.set_seed(42)
 
+# Enable eager execution for debugging
+tf.config.run_functions_eagerly(True)
+
 
 # ============================================================================
 # CONFIGURATION PARAMETERS
@@ -54,11 +57,11 @@ class Config:
     activation = 'sin'                 # Activation function: 'sin' or 'tanh'
     
     # Training parameters
-    n_colloc = 10000                   # Number of collocation points (PDE)
+    n_colloc = 5000                    # Number of collocation points (PDE) - reduced for speed
     n_ic = 500                         # Number of initial condition points
     n_bc = 500                         # Number of boundary condition points
     
-    n_epochs = 5000                    # Training epochs
+    n_epochs = 3000                    # Training epochs - reduced for speed
     batch_size = 128
     learning_rate = 0.001
     
@@ -210,20 +213,28 @@ class BurgersPINN:
         t = tf.Variable(tf.cast(t, tf.float32), dtype=tf.float32)
         
         with tf.GradientTape(persistent=True) as tape:
+            tape.watch(x)
+            tape.watch(t)
+            
             # Forward pass
             u = self.model(tf.stack([x, t], axis=1))
             
             # First derivatives
             u_t = tape.gradient(u, t)
             u_x = tape.gradient(u, x)
-            
-            # Second derivative
-            u_xx = tape.gradient(u_x, x)
         
-        # Source term (convert to float32)
-        x_np = x.numpy().astype(np.float32)
-        t_np = t.numpy().astype(np.float32)
-        g = self._source_term(x_np, t_np).astype(np.float32)
+        # Second derivative - compute outside the tape context
+        with tf.GradientTape() as tape2:
+            tape2.watch(x)
+            u_x_temp = self.model(tf.stack([x, t], axis=1))
+            u_x_temp = tape2.gradient(u_x_temp, x)
+        
+        u_xx = tape2.gradient(u_x_temp, x)
+        
+        # Source term - convert tensors to numpy only outside graph mode
+        g_x = x.numpy().astype(np.float32) if hasattr(x, 'numpy') else x
+        g_t = t.numpy().astype(np.float32) if hasattr(t, 'numpy') else t
+        g = self._source_term(g_x, g_t)
         g = tf.cast(g, tf.float32)
         
         # Residual: u_t + u*u_x - nu*u_xx - g
@@ -231,13 +242,11 @@ class BurgersPINN:
         
         return residual
     
-    @tf.function
     def _loss_pde(self, x_colloc, t_colloc):
         """Physics loss (PDE residual)"""
         residual = self._compute_residuals(x_colloc, t_colloc)
         return tf.reduce_mean(tf.square(residual))
     
-    @tf.function
     def _loss_ic(self, x_ic, t_ic, u_ic):
         """Initial condition loss"""
         x_ic = tf.cast(x_ic, tf.float32)
@@ -248,7 +257,6 @@ class BurgersPINN:
         u_pred = self.model(tf.stack([x_norm, t_norm], axis=1))
         return tf.reduce_mean(tf.square(u_pred - u_ic))
     
-    @tf.function
     def _loss_bc(self, x_bc, t_bc):
         """Boundary condition loss (homogeneous Dirichlet)"""
         x_bc = tf.cast(x_bc, tf.float32)
@@ -306,7 +314,7 @@ class BurgersPINN:
             self.history['loss_bc'].append(float(loss_bc))
             
             # Print progress
-            if (epoch + 1) % 500 == 0 or epoch == 0:
+            if (epoch + 1) % 300 == 0 or epoch == 0:
                 print(f"{epoch+1:5d} │ {total_loss:.6e} │ {loss_pde:.6e} │ "
                       f"{loss_ic:.6e} │ {loss_bc:.6e}")
         
